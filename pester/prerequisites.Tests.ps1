@@ -34,7 +34,7 @@ BeforeAll {
 }
 
 # Test-WinUtilWSLFeatureEnabled and Test-WinUtilVirtualizationFirmwareEnabled now run their real
-# logic (Get-WindowsOptionalFeature / Get-CimInstance) inside Invoke-WinUtilWithTimeout's own
+# logic (wsl --status / Get-CimInstance) inside Invoke-WinUtilWithTimeout's own
 # isolated [PowerShell]::Create() runspace, so Pester's Mock - which shadows functions only in
 # the runspace/scope it's running in - can no longer reach the inner cmdlets. These tests mock
 # Invoke-WinUtilWithTimeout itself instead, verifying the wrapper calls it with sane parameters
@@ -58,12 +58,7 @@ Describe "Test-WinUtilWSLFeatureEnabled" {
         }
     }
 
-    It "returns false without querying DISM when WSL2 was uninstalled through WinUtil this session" {
-        # Regression guard for a real report: "wsl --uninstall" deliberately does not disable
-        # the underlying Microsoft-Windows-Subsystem-Linux/VirtualMachinePlatform optional
-        # features, so DISM alone would still say "Enabled" right after uninstalling WSL2
-        # through WinUtil - incorrectly treating it as already usable and skipping the
-        # restart-required gate for anything selected afterward in the same app session.
+    It "returns false without calling wsl.exe when WSL2 was uninstalled through WinUtil this session" {
         $script:sync = [Hashtable]::Synchronized(@{ WSLRuntimeUninstalled = $true })
         Mock Invoke-WinUtilWithTimeout { $true }
 
@@ -73,7 +68,7 @@ Describe "Test-WinUtilWSLFeatureEnabled" {
         Remove-Variable -Name sync -Scope Script -ErrorAction SilentlyContinue
     }
 
-    It "falls through to the real DISM-backed check when the session flag is absent or false" {
+    It "falls through to the real wsl --status check when the session flag is absent or false" {
         $script:sync = [Hashtable]::Synchronized(@{ WSLRuntimeUninstalled = $false })
         Mock Invoke-WinUtilWithTimeout { $true }
 
@@ -83,61 +78,34 @@ Describe "Test-WinUtilWSLFeatureEnabled" {
         Remove-Variable -Name sync -Scope Script -ErrorAction SilentlyContinue
     }
 
-    It "checks both required optional features in a single Get-WindowsOptionalFeature call, not once per feature" {
-        # Regression guard: Get-WindowsOptionalFeature is DISM-backed and slow regardless of
-        # how narrow -FeatureName is, and Resolve-WinUtilPrerequisites calls this synchronously
-        # on the UI thread - calling it once per feature made the app appear to hang while
-        # installing anything that requires WSL2 (e.g. Docker Desktop). Runs the wrapper's real
-        # scriptblock directly (bypassing the runspace boundary) against a mocked cmdlet, since
-        # that's the only way to observe call count from inside Pester.
-        Mock Get-WindowsOptionalFeature {
-            @(
-                [pscustomobject]@{ FeatureName = "Microsoft-Windows-Subsystem-Linux"; State = "Enabled" }
-                [pscustomobject]@{ FeatureName = "VirtualMachinePlatform"; State = "Enabled" }
-            )
-        }
+    It "returns true when wsl --status exits 0, without querying DISM optional features" {
+        # Regression guard: the old unfiltered Get-WindowsOptionalFeature gate routinely blew the
+        # timeout when elevated, reporting WSL2 as missing on machines where it was installed and
+        # working. "wsl --status" alone decides now. Runs the wrapper's real scriptblock directly
+        # (bypassing the runspace boundary) so the mocks are observable.
+        Mock Get-WindowsOptionalFeature { throw "should not be called" }
         Mock wsl { $global:LASTEXITCODE = 0 }
         Mock Invoke-WinUtilWithTimeout { & $ScriptBlock }
+
         Test-WinUtilWSLFeatureEnabled | Should -Be $true
-        Should -Invoke -CommandName Get-WindowsOptionalFeature -Times 1 -Exactly
+        Should -Invoke -CommandName wsl -Times 1 -Exactly
+        Should -Invoke -CommandName Get-WindowsOptionalFeature -Times 0 -Exactly
     }
 
-    It "returns false when wsl --status reports a non-zero exit code, even though the optional features are enabled" {
-        # Regression guard for a real report: right after uninstalling WSL2 through WinUtil in a
-        # PREVIOUS app session (so the WSLRuntimeUninstalled session flag no longer applies),
-        # Show Installed Apps still reported WSL2 as installed, even though "wsl --status" said
-        # "The Windows Subsystem for Linux is not installed" and exited with code 50 - confirmed
-        # live on the affected machine. The optional features alone don't catch this, since
-        # "wsl --uninstall" doesn't disable them.
-        Mock Get-WindowsOptionalFeature {
-            @(
-                [pscustomobject]@{ FeatureName = "Microsoft-Windows-Subsystem-Linux"; State = "Enabled" }
-                [pscustomobject]@{ FeatureName = "VirtualMachinePlatform"; State = "Enabled" }
-            )
-        }
+    It "returns false when wsl --status reports a non-zero exit code" {
+        # Confirmed live: after "wsl --uninstall" in a previous session, "wsl --status" printed
+        # "The Windows Subsystem for Linux is not installed" and exited with code 50.
         Mock wsl { $global:LASTEXITCODE = 50 }
         Mock Invoke-WinUtilWithTimeout { & $ScriptBlock }
 
         Test-WinUtilWSLFeatureEnabled | Should -Be $false
     }
 
-    It "runs wsl --status once, not once per feature, alongside the single Get-WindowsOptionalFeature call" {
-        # Regression guard: both checks share the one Invoke-WinUtilWithTimeout call rather than
-        # each getting their own - two bounded external calls would double the worst-case
-        # latency of a function Resolve-WinUtilPrerequisites calls synchronously on the UI
-        # thread.
-        Mock Get-WindowsOptionalFeature {
-            @(
-                [pscustomobject]@{ FeatureName = "Microsoft-Windows-Subsystem-Linux"; State = "Enabled" }
-                [pscustomobject]@{ FeatureName = "VirtualMachinePlatform"; State = "Enabled" }
-            )
-        }
-        Mock wsl { $global:LASTEXITCODE = 0 }
+    It "returns false when wsl.exe cannot be invoked" {
+        Mock wsl { throw "wsl.exe not found" }
         Mock Invoke-WinUtilWithTimeout { & $ScriptBlock }
 
-        Test-WinUtilWSLFeatureEnabled | Should -Be $true
-        Should -Invoke -CommandName wsl -Times 1 -Exactly
-        Should -Invoke -CommandName Invoke-WinUtilWithTimeout -Times 1 -Exactly
+        Test-WinUtilWSLFeatureEnabled | Should -Be $false
     }
 }
 
@@ -294,7 +262,7 @@ Describe "Resolve-WinUtilPrerequisites virtualization gate" {
         Mock Test-WinUtilProgramInstalled { $false }
         Mock Write-WinUtilLog { }
         # Deterministic default so these tests don't depend on this machine's real WSL2 state
-        # (Test-WinUtilWSLFeatureEnabled is otherwise unmocked here, which would hit real DISM).
+        # (Test-WinUtilWSLFeatureEnabled is otherwise unmocked here, which would call the real wsl.exe).
         # "Not already enabled" is also the realistic default for these scenarios.
         Mock Test-WinUtilWSLFeatureEnabled { $false }
     }

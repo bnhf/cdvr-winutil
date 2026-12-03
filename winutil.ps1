@@ -7,7 +7,7 @@
     Author         : Chris Titus @christitustech
     Runspace Author: @DeveloperDurp
     GitHub         : https://github.com/ChrisTitusTech
-    Version        : v2026.09.22.0844
+    Version        : v2026.12.02.2252
 #>
 
 param (
@@ -66,7 +66,7 @@ if (!([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]:
 
 # Variable to sync between runspaces
 $sync = [Hashtable]::Synchronized(@{})
-$sync.version = "v2026.09.22.0844"
+$sync.version = "v2026.12.02.2252"
 $sync.configs = @{}
 $sync.Buttons = [System.Collections.Generic.List[PSObject]]::new()
 $sync.preferences = @{}
@@ -8540,50 +8540,32 @@ function Test-WinUtilWSLDistroInstalled {
 function Test-WinUtilWSLFeatureEnabled {
     <#
     .SYNOPSIS
-        Returns $true only if WSL2 is actually usable - not just the base "Windows Subsystem
-        for Linux" optional feature, but "VirtualMachinePlatform" too, and the WSL runtime
-        itself.
+        Returns $true only if the WSL runtime is actually installed and usable, based on
+        "wsl --status" exiting with code 0.
 
     .DESCRIPTION
-        WSL2 (unlike WSL1) runs on top of a lightweight VM, so it needs both
-        Microsoft-Windows-Subsystem-Linux and VirtualMachinePlatform enabled - a system with
-        only the first one turned on (e.g. an old manual WSL1 setup, or VirtualMachinePlatform
-        disabled independently by policy or Windows Features) would still report "WSL is
-        enabled" under a single-feature check while actually being unable to run a WSL2
-        distro. Install-WinUtilFeatureWSL.ps1 already enables both correctly via
-        "wsl --install" - this only affects detection, i.e. Show Installed Apps and
-        prerequisite checks before installing anything that depends on WSL2.
+        "wsl --status" is the single source of truth: it exits 0 when WSL is installed and
+        non-zero otherwise (confirmed live: exit code 50 with "The Windows Subsystem for Linux
+        is not installed" after "wsl --uninstall"). Any non-zero exit is treated as "not
+        usable," not just 50 specifically, since the exact set of failure codes wsl.exe can
+        return isn't fully known.
 
-        Also runs "wsl --status" and checks its exit code, not just the optional features -
-        "wsl --uninstall" removes the WSL runtime without disabling the optional features, so
-        the features alone would still say "Enabled" long after the runtime is actually gone
-        (this was reported live: Show Installed Apps said WSL2 was installed, but "wsl --status"
-        said "The Windows Subsystem for Linux is not installed" - confirmed on that same machine
-        to exit with code 50). Any non-zero exit is treated as "not confidently usable," not just
-        50 specifically, since the exact set of failure codes wsl.exe can return isn't fully
-        known - the cost of an unnecessary restart prompt or redundant reinstall is far lower
-        than silently trusting an absent/broken runtime as fine, which is the bug this fixes.
+        This deliberately does NOT query the Microsoft-Windows-Subsystem-Linux /
+        VirtualMachinePlatform optional features via Get-WindowsOptionalFeature anymore. That
+        DISM-backed call was unreliable as a detection step: an unfiltered query routinely takes
+        several seconds when elevated, which regularly blew the timeout below and reported WSL
+        as missing on machines where it was installed and working. It's also the wrong signal -
+        "wsl --uninstall" leaves both features enabled, and the Store-delivered WSL doesn't
+        depend on the inbox Microsoft-Windows-Subsystem-Linux feature at all.
 
-        Queries the optional features in one unfiltered call and filters the result locally,
-        rather than two separate -FeatureName-filtered calls - Get-WindowsOptionalFeature is
-        DISM-backed and each call can take several seconds regardless of how narrow the
-        filter is, so two calls doubles that cost. "wsl --status" runs inside the same bounded
-        call rather than a second one, for the same reason - one round-trip, not two.
-
-        Bounded to a few seconds via Invoke-WinUtilWithTimeout on top of that - DISM/CBS can
-        occasionally take far longer than normal (a slow or partially corrupted servicing
-        state), and wsl.exe itself can hang trying to reach the Microsoft Store when WSL isn't
-        installed. This matters more here than most places: Resolve-WinUtilPrerequisites calls
-        this synchronously on the UI thread (it has to, to show its modal dialog), so a slow or
-        hung call here froze the whole app rather than just delaying a background operation.
+        Bounded to a few seconds via Invoke-WinUtilWithTimeout - wsl.exe can hang trying to
+        reach the Microsoft Store when WSL isn't installed. Resolve-WinUtilPrerequisites calls
+        this synchronously on the UI thread (it has to, to show its modal dialog), so a hung
+        call here would freeze the whole app.
 
         Checks $sync.WSLRuntimeUninstalled first (set by Uninstall-WinUtilFeatureWSL, cleared by
-        Install-WinUtilFeatureWSL) before even querying DISM/wsl.exe - a fast, always-correct
-        short-circuit for the one case we can be certain about (we just uninstalled it
-        ourselves, this session) without needing either external query at all. This only covers
-        uninstalls done through WinUtil in the CURRENT app session though - the "wsl --status"
-        check above is what actually covers every other case (a previous session, or WSL2
-        removed outside WinUtil entirely), which the flag alone never could.
+        Install-WinUtilFeatureWSL) - a fast short-circuit for the one case we can be certain
+        about (we just uninstalled it ourselves, this session) without calling wsl.exe at all.
     #>
     if ($null -ne $sync -and $sync.ContainsKey("WSLRuntimeUninstalled") -and $sync.WSLRuntimeUninstalled) {
         return $false
@@ -8591,26 +8573,11 @@ function Test-WinUtilWSLFeatureEnabled {
 
     Invoke-WinUtilWithTimeout -TimeoutSeconds 8 -DefaultValue $false -ScriptBlock {
         try {
-            $features = Get-WindowsOptionalFeature -Online -ErrorAction Stop
-            $wslFeature = $features | Where-Object { $_.FeatureName -eq "Microsoft-Windows-Subsystem-Linux" }
-            $vmPlatformFeature = $features | Where-Object { $_.FeatureName -eq "VirtualMachinePlatform" }
-            if ($wslFeature.State -ne "Enabled" -or $vmPlatformFeature.State -ne "Enabled") {
-                return $false
-            }
-        } catch {
-            return $false
-        }
-
-        try {
             & wsl --status 2>&1 | Out-Null
-            if ($LASTEXITCODE -ne 0) {
-                return $false
-            }
+            return ($LASTEXITCODE -eq 0)
         } catch {
             return $false
         }
-
-        return $true
     }
 }
 
@@ -12526,19 +12493,6 @@ $sync.configs.applications = @'
     "assetPattern": "NucleusHTPC_Installer_*.exe",
     "foss": true
   },
-  "WPFInstallrustdvr": {
-    "category": "Channels DVR Windows Clients",
-    "content": "Clicker",
-    "description": "Native Win32 client for Channels DVR written in Rust with WinUI3 styling, by mackid1993 (formerly RustDVR). Not affiliated or endorsed by Fancy Bits LLC.",
-    "link": "https://github.com/mackid1993/Clicker",
-    "icon": "https://git-scm.com/images/logos/downloads/Git-Icon-1788C.png",
-    "handle": "@mackid1993",
-    "installType": "github",
-    "repo": "mackid1993/Clicker",
-    "assetPattern": "Clicker-Setup-*.exe",
-    "postInstallCommand": "winget install --id 'Microsoft.VCRedist.2015+.x64' --source winget --silent --accept-package-agreements --accept-source-agreements",
-    "foss": true
-  },
   "WPFInstallplutoforchannels": {
     "category": "Channels DVR Sources (non-Docker)",
     "content": "Pluto for Channels",
@@ -12564,6 +12518,22 @@ $sync.configs.applications = @'
     "installType": "github",
     "repo": "nuken/Android-ADB-Bridge",
     "assetPattern": "AndroidBridge_Setup_*.exe",
+    "foss": true
+  },
+  "WPFInstallcharon": {
+    "category": "Channels DVR Sources (non-Docker)",
+    "content": "Charon",
+    "description": "Browser-based tuner bridge that streams web video providers (YouTube TV, Spectrum, Xfinity, Sling, Philo, Hulu + Live TV, Fubo and TVE networks) into Channels DVR as an M3U source, by nuken. Requires Google Chrome.",
+    "link": "https://github.com/nuken/Charon",
+    "icon": "https://raw.githubusercontent.com/nuken/Charon/main/charon.png",
+    "webui": "http://localhost:48590",
+    "handle": "@Bobby_Vaughn",
+    "installType": "github",
+    "repo": "nuken/Charon",
+    "assetPattern": "Charon-Setup*.exe",
+    "requires": [
+      "chrome"
+    ],
     "foss": true
   },
   "WPFInstallprismcast": {

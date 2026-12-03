@@ -231,19 +231,6 @@
         "assetPattern": "NucleusHTPC_Installer_*.exe",
         "foss": true
     },
-    "rustdvr": {
-        "category": "Channels DVR Windows Clients",
-        "content": "Clicker",
-        "description": "Native Win32 client for Channels DVR written in Rust with WinUI3 styling, by mackid1993 (formerly RustDVR). Not affiliated or endorsed by Fancy Bits LLC.",
-        "link": "https://github.com/mackid1993/Clicker",
-        "icon": "https://git-scm.com/images/logos/downloads/Git-Icon-1788C.png",
-        "handle": "@mackid1993",
-        "installType": "github",
-        "repo": "mackid1993/Clicker",
-        "assetPattern": "Clicker-Setup-*.exe",
-        "postInstallCommand": "winget install --id 'Microsoft.VCRedist.2015+.x64' --source winget --silent --accept-package-agreements --accept-source-agreements",
-        "foss": true
-    },
     "plutoforchannels": {
         "category": "Channels DVR Sources (non-Docker)",
         "content": "Pluto for Channels",
@@ -269,6 +256,20 @@
         "installType": "github",
         "repo": "nuken/Android-ADB-Bridge",
         "assetPattern": "AndroidBridge_Setup_*.exe",
+        "foss": true
+    },
+    "charon": {
+        "category": "Channels DVR Sources (non-Docker)",
+        "content": "Charon",
+        "description": "Browser-based tuner bridge that streams web video providers (YouTube TV, Spectrum, Xfinity, Sling, Philo, Hulu + Live TV, Fubo and TVE networks) into Channels DVR as an M3U source, by nuken. Requires Google Chrome.",
+        "link": "https://github.com/nuken/Charon",
+        "icon": "https://raw.githubusercontent.com/nuken/Charon/main/charon.png",
+        "webui": "http://localhost:48590",
+        "handle": "@Bobby_Vaughn",
+        "installType": "github",
+        "repo": "nuken/Charon",
+        "assetPattern": "Charon-Setup*.exe",
+        "requires": ["chrome"],
         "foss": true
     },
     "prismcast": {
