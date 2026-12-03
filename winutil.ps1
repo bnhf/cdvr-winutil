@@ -7,7 +7,7 @@
     Author         : Chris Titus @christitustech
     Runspace Author: @DeveloperDurp
     GitHub         : https://github.com/ChrisTitusTech
-    Version        : v2026.12.02.2252
+    Version        : v2026.12.02.2315
 #>
 
 param (
@@ -66,7 +66,7 @@ if (!([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]:
 
 # Variable to sync between runspaces
 $sync = [Hashtable]::Synchronized(@{})
-$sync.version = "v2026.12.02.2252"
+$sync.version = "v2026.12.02.2315"
 $sync.configs = @{}
 $sync.Buttons = [System.Collections.Generic.List[PSObject]]::new()
 $sync.preferences = @{}
@@ -2950,28 +2950,42 @@ Function Install-WinUtilWSLCommand {
         try {
             Set-WinUtilNoBomFileContent -Path $wslTempPath -Value $command
 
-            $result = Invoke-WinUtilWithTimeout -TimeoutSeconds 300 -DefaultValue $null -ArgumentList @($distro, $scriptName) -OnWaitingIntervalSeconds 20 -OnWaiting {
-                param($elapsedSeconds)
-                Write-WinUtilLog -Component "Package" -Message "Still running $name $($Action.ToLower()) inside WSL ($($elapsedSeconds)s elapsed) - this can take a while."
-                # Routed through -ProgressCallback (when supplied) rather than calling
-                # Set-WinUtilTweaksProgressIndicator directly, so each periodic ping during a
-                # long wait also nudges the shared progress bar's Percent forward, not just its
-                # Label - see New-WinUtilStepProgressCallback's docstring.
-                if ($ProgressCallback) {
-                    try { & $ProgressCallback "Running $name $($Action.ToLower()) ($($elapsedSeconds)s elapsed)..." } catch {}
-                } else {
-                    Set-WinUtilTweaksProgressIndicator -Visible $true -Label "Running $name $($Action.ToLower()) ($($elapsedSeconds)s elapsed)..."
+            # Retried once on Wsl/Service/WSAETIMEDOUT - confirmed live (Olivetin EZ-Start), the
+            # WSL service occasionally fails to open a session in an already-running distro
+            # within its own ~30s window, even though wsl.exe worked seconds earlier for the
+            # docker-availability check. That error means the session never started, so the
+            # script never ran and nothing inside the distro needs undoing before retrying.
+            for ($attempt = 1; $attempt -le 2; $attempt++) {
+                $result = Invoke-WinUtilWithTimeout -TimeoutSeconds 300 -DefaultValue $null -ArgumentList @($distro, $scriptName) -OnWaitingIntervalSeconds 20 -OnWaiting {
+                    param($elapsedSeconds)
+                    Write-WinUtilLog -Component "Package" -Message "Still running $name $($Action.ToLower()) inside WSL ($($elapsedSeconds)s elapsed) - this can take a while."
+                    # Routed through -ProgressCallback (when supplied) rather than calling
+                    # Set-WinUtilTweaksProgressIndicator directly, so each periodic ping during a
+                    # long wait also nudges the shared progress bar's Percent forward, not just its
+                    # Label - see New-WinUtilStepProgressCallback's docstring.
+                    if ($ProgressCallback) {
+                        try { & $ProgressCallback "Running $name $($Action.ToLower()) ($($elapsedSeconds)s elapsed)..." } catch {}
+                    } else {
+                        Set-WinUtilTweaksProgressIndicator -Visible $true -Label "Running $name $($Action.ToLower()) ($($elapsedSeconds)s elapsed)..."
+                    }
+                } -ScriptBlock {
+                    param($distro, $scriptName)
+                    try {
+                        $scriptOutput = ((& wsl -d $distro -- bash "/tmp/$scriptName" 2>&1) | ForEach-Object {
+                            if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { $_ }
+                        } | Out-String).Trim()
+                        return [pscustomobject]@{ Output = $scriptOutput; ExitCode = $LASTEXITCODE }
+                    } catch {
+                        return [pscustomobject]@{ Output = $null; ExitCode = -1 }
+                    }
                 }
-            } -ScriptBlock {
-                param($distro, $scriptName)
-                try {
-                    $scriptOutput = ((& wsl -d $distro -- bash "/tmp/$scriptName" 2>&1) | ForEach-Object {
-                        if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { $_ }
-                    } | Out-String).Trim()
-                    return [pscustomobject]@{ Output = $scriptOutput; ExitCode = $LASTEXITCODE }
-                } catch {
-                    return [pscustomobject]@{ Output = $null; ExitCode = -1 }
+
+                if ($attempt -eq 1 -and $null -ne $result -and $result.ExitCode -ne 0 -and "$($result.Output)" -match 'Wsl/Service/WSAETIMEDOUT') {
+                    Write-WinUtilLog -Level "WARN" -Component "Package" -Message "WSL timed out connecting to $distro before $name $($Action.ToLower()) could start (Wsl/Service/WSAETIMEDOUT) - retrying once."
+                    Start-Sleep -Seconds 5
+                    continue
                 }
+                break
             }
 
             if ($null -eq $result) {

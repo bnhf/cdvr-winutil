@@ -218,6 +218,59 @@ Describe "Install-WinUtilWSLCommand" {
         Should -Invoke -CommandName Write-WinUtilLog -Times 0 -Exactly -ParameterFilter { $Message -eq "Olivetin install completed." }
     }
 
+    It "retries once when WSL times out connecting to the distro, and reports success if the retry works" {
+        # Regression guard for a real report: Olivetin EZ-Start failed with
+        # Wsl/Service/WSAETIMEDOUT (exit -1) even though the distro was running and wsl.exe had
+        # just worked for the docker check - the script never started, so retrying is safe.
+        Mock Start-Sleep { }
+        $script:wslCalls = 0
+        Mock wsl {
+            $script:wslCalls++
+            if ($script:wslCalls -eq 1) {
+                $global:LASTEXITCODE = -1
+                "A connection attempt failed...`nError code: Wsl/Service/WSAETIMEDOUT"
+            } else {
+                $global:LASTEXITCODE = 0
+                "ok"
+            }
+        }
+
+        $package = [pscustomobject]@{ Key = "olivetin"; content = "Olivetin"; distro = "Debian"; command = "echo hi" }
+        Install-WinUtilWSLCommand -Action Install -Packages @($package)
+
+        Should -Invoke -CommandName wsl -Times 2 -Exactly
+        Should -Invoke -CommandName Write-WinUtilLog -Times 1 -Exactly -ParameterFilter {
+            $Level -eq "WARN" -and $Message -like "*Wsl/Service/WSAETIMEDOUT*retrying once*"
+        }
+        Should -Invoke -CommandName Write-WinUtilLog -Times 1 -Exactly -ParameterFilter { $Message -eq "Olivetin install completed." }
+    }
+
+    It "retries only once, then reports failure, when WSL keeps timing out" {
+        Mock Start-Sleep { }
+        Mock wsl { $global:LASTEXITCODE = -1; "Error code: Wsl/Service/WSAETIMEDOUT" }
+
+        $package = [pscustomobject]@{ Key = "olivetin"; content = "Olivetin"; distro = "Debian"; command = "echo hi" }
+        Install-WinUtilWSLCommand -Action Install -Packages @($package)
+
+        Should -Invoke -CommandName wsl -Times 2 -Exactly
+        Should -Invoke -CommandName Write-WinUtilLog -Times 1 -Exactly -ParameterFilter {
+            $Level -eq "ERROR" -and $Message -like "Olivetin install FAILED (exit code: -1)*"
+        }
+    }
+
+    It "does not retry an ordinary command failure" {
+        # Only the WSL service's own connection timeout is safe to retry - a real failure from
+        # the script itself may have already done part of its work.
+        Mock Start-Sleep { }
+        Mock wsl { $global:LASTEXITCODE = 125; "docker: Error response from daemon: Conflict." }
+
+        $package = [pscustomobject]@{ Key = "olivetin"; content = "Olivetin"; distro = "Debian"; command = "echo hi" }
+        Install-WinUtilWSLCommand -Action Install -Packages @($package)
+
+        Should -Invoke -CommandName wsl -Times 1 -Exactly
+        Should -Invoke -CommandName Start-Sleep -Times 0 -Exactly
+    }
+
     It "logs the plain stderr text, not PowerShell's ErrorRecord formatting, when the command writes to stderr" {
         # Regression guard for a real production case: installing Olivetin (which runs "docker
         # pull" inside the distro) logged a genuine success (exit 0, correct output) alongside
