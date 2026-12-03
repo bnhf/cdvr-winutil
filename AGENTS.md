@@ -168,3 +168,4 @@ When the user corrects an agent approach, add or tighten one concrete rule here 
 - For Win11 Creator driver injection, keep offline WIM servicing to one mount, one `/Add-Driver`, and one commit; do not export editions or run unrelated WIM cleanup, and reject damaged metadata before ISO export.
 - For Script Analyzer cleanup, fix actionable source warnings first and do not globally suppress accepted convention warnings such as plural names, `ShouldProcess` on UI helpers, `$global:sync`, or compile-time cross-file false positives.
 - For DNS DHCP reset, keep the cmdlet reset and explicitly set IPv4 and IPv6 DNS source to DHCP.
+- Run `Compile.ps1` under PowerShell 7 (`pwsh`), not Windows PowerShell 5.1 - 5.1's `ConvertTo-Json` re-indents the embedded config JSON and turns a small `winutil.ps1` diff into thousands of whitespace-only lines. If `pwsh` isn't available, skip the compile and say so rather than leaving 5.1 output behind.
