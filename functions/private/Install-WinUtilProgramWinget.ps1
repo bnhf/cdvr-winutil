@@ -31,6 +31,12 @@ Function Install-WinUtilProgramWinget {
         before being reported - not a correctness issue, since the final reported result always
         reflects the elevated (fallback) attempt's own outcome.
 
+        For Install, exit code 0x8A15002B (-1978335189, APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE)
+        counts as success - winget returns it when the package is already installed and no newer
+        version is available ("No available upgrade found"), so the requested end state already
+        holds. Confirmed live: installing PowerShell 7 when it was already current was reported
+        as a failure, after a pointless elevated retry that got the same answer.
+
     .OUTPUTS
         One [pscustomobject] per attempted program (blank/na entries are skipped, not
         included), each with .Program, .Success, and .ExitCode - so callers can report real
@@ -46,6 +52,7 @@ Function Install-WinUtilProgramWinget {
     )
 
     $results = [System.Collections.Generic.List[object]]::new()
+    $alreadyUpToDateExitCode = -1978335189 # 0x8A15002B
 
     foreach ($program in $Programs) {
         if ([string]::IsNullOrWhiteSpace($program) -or $program -eq "na") {
@@ -67,14 +74,18 @@ Function Install-WinUtilProgramWinget {
         Write-WinUtilLog -Component "Package" -Message "$Action winget package: $program (source: $source)"
 
         $process = Start-WinUtilProcessAsStandardUser -FilePath winget -ArgumentList $arguments
+        $alreadyUpToDate = $Action -eq 'Install' -and $process.ExitCode -eq $alreadyUpToDateExitCode
 
-        if ($process.ExitCode -ne 0) {
+        if ($process.ExitCode -ne 0 -and -not $alreadyUpToDate) {
             Write-WinUtilLog -Level "WARN" -Component "Package" -Message "$Action winget package: $program failed running as standard user (exit code: $($process.ExitCode)) - retrying elevated."
             $process = Start-Process -FilePath winget -ArgumentList $arguments -NoNewWindow -Wait -PassThru
+            $alreadyUpToDate = $Action -eq 'Install' -and $process.ExitCode -eq $alreadyUpToDateExitCode
         }
 
-        $success = $process.ExitCode -eq 0
-        if ($success) {
+        $success = $process.ExitCode -eq 0 -or $alreadyUpToDate
+        if ($alreadyUpToDate) {
+            Write-WinUtilLog -Component "Package" -Message "$Action winget package: $program is already installed and up to date."
+        } elseif ($success) {
             Write-WinUtilLog -Component "Package" -Message "$Action winget package completed: $program"
         } else {
             $hint = if ($Action -eq 'Uninstall') {

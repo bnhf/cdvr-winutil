@@ -11,7 +11,7 @@ BeforeAll {
     . (Join-Path $script:repoRoot "functions\private\Install-WinUtilProgramChoco.ps1")
 
     function Invoke-WPFUIThread { }
-    function Write-WinUtilLog { }
+    function Write-WinUtilLog { param($Message, $Level = "INFO", $Component) }
     function Start-WinUtilProcessAsStandardUser { param($FilePath, $ArgumentList) }
 }
 
@@ -195,6 +195,32 @@ Describe "Install-WinUtilProgramWinget" {
         $result[0].Program | Should -Be "Git.Git"
         $result[0].Success | Should -BeTrue
         $result[0].ExitCode | Should -Be 0
+    }
+
+    It "treats 'already installed, no upgrade available' as success on install, without an elevated retry" {
+        # Regression guard for a real report: installing PowerShell 7 when it was already
+        # current got winget's 0x8A15002B (-1978335189, "No available upgrade found") and was
+        # reported as a failed install after a pointless elevated retry.
+        Mock Start-WinUtilProcessAsStandardUser { [pscustomobject]@{ ExitCode = -1978335189 } }
+
+        $result = Install-WinUtilProgramWinget -Action Install -Programs @("Microsoft.PowerShell")
+
+        $result[0].Success | Should -BeTrue
+        Should -Invoke -CommandName Start-Process -Times 0 -Exactly
+        Should -Invoke -CommandName Write-WinUtilLog -Times 0 -Exactly -ParameterFilter { $Level -eq "ERROR" }
+        Should -Invoke -CommandName Write-WinUtilLog -Times 1 -Exactly -ParameterFilter {
+            $Message -like "*Microsoft.PowerShell is already installed and up to date*"
+        }
+    }
+
+    It "treats 'already installed, no upgrade available' as success when only the elevated retry returns it" {
+        Mock Start-WinUtilProcessAsStandardUser { [pscustomobject]@{ ExitCode = -1978335184 } }
+        Mock Start-Process { [pscustomobject]@{ ExitCode = -1978335189 } }
+
+        $result = Install-WinUtilProgramWinget -Action Install -Programs @("Microsoft.PowerShell")
+
+        $result[0].Success | Should -BeTrue
+        Should -Invoke -CommandName Start-Process -Times 1 -Exactly
     }
 
     It "retries elevated when the de-elevated attempt fails, and succeeds if that retry works" {
