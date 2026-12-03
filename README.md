@@ -5,6 +5,8 @@ and a curated set of community add-ons (HTPC front-ends, DVR desktop clients, Ol
 Channels, and more) - built as a fork of
 [ChrisTitusTech/winutil](https://github.com/ChrisTitusTech/winutil).
 
+<img width="2882" height="1878" alt="Screenshot 2026-12-02 232917" src="https://github.com/user-attachments/assets/c30f1469-e884-4783-97bf-d5b4dca22bf8" />
+
 ## Quick Start
 
 > Must be run as Administrator - it self-elevates and prompts for UAC if needed.
